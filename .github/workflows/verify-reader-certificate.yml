@@ -1,0 +1,58 @@
+name: Verify Reader upload certificate once
+on:
+  push:
+    branches: [Android]
+    paths: ['.github/workflows/verify-reader-certificate.yml']
+
+permissions: {}
+
+jobs:
+  check:
+    # Only the initial push from the reviewed Reader 1.0.5 commit.
+    if: github.repository == 'bdredenbach/Nth-Reader' && github.event.before == '937acb3aa4b50f6ada1fef69981a55b2a5d23979' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check key entry against the signed Reader bundle
+        shell: bash
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP"
+          cat > Verify.java <<'JAVA'
+          import java.io.ByteArrayInputStream;
+          import java.security.*;
+          import java.security.cert.X509Certificate;
+          import java.util.*;
+          class Verify {
+            public static void main(String[] args) {
+              try {
+                var env = System.getenv();
+                for (var name : List.of("STORE","PASSWORD","ALIAS","KEY_PASSWORD"))
+                  if (env.get(name).isBlank()) throw new IllegalStateException();
+                byte[] bytes = Base64.getMimeDecoder().decode(env.get("STORE"));
+                var keys = KeyStore.getInstance("JKS"); // JDK dual-format reader also supports PKCS12
+                try (var stream = new ByteArrayInputStream(bytes)) {
+                  keys.load(stream, env.get("PASSWORD").toCharArray());
+                } finally { Arrays.fill(bytes, (byte)0); }
+                var alias = env.get("ALIAS");
+                var cert = (X509Certificate)keys.getCertificate(alias);
+                cert.checkValidity();
+                var sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(cert.getEncoded()));
+                if (!sha.equals("75a8038d09e52575ed7865397e74b88225547e60f48f6ff9e7333a6877a610ba")) throw new SecurityException();
+                if (!(keys.getKey(alias, env.get("KEY_PASSWORD").toCharArray()) instanceof PrivateKey))
+                  throw new SecurityException();
+                System.out.println("Reader upload certificate SHA-256 " + sha);
+              } catch (Exception failure) {
+                System.err.println("Upload credential verification failed.");
+                System.exit(1);
+              }
+            }
+          }
+          JAVA
+          "$JAVA_HOME_17_X64/bin/java" Verify.java
