@@ -1,0 +1,133 @@
+name: One-time Nth Desktop 3D upload signing
+on:
+  push:
+    branches: [Android]
+    paths: ['.github/workflows/desktop-upload-once.yml']
+permissions: {}
+env:
+  DESKTOP_COMMIT: 'e3d3ae38b763ccc7ab2a35500274cea4e7834f10'
+  REVIEWED: '06511bb4cd737b3f186463ec59b0a1ae20bc8213a3b5b2d7c69f87c7a2666838'
+jobs:
+  input:
+    if: github.repository == 'bdredenbach/Nth-Reader' && github.event.before == '675f1999b062c2fb0af17d0588378c6bebc11329' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+    steps:
+      - name: Retrieve reviewed unsigned GitHub build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir reviewed
+          if gh api 'repos/bdredenbach/Nth-Desktop-3D/actions/artifacts/16679957896/zip' > "$RUNNER_TEMP/input.zip"; then
+            unzip -p "$RUNNER_TEMP/input.zip" app-release.aab > reviewed/app-release.aab
+          else
+            echo "Cross-repository download unavailable. Require a byte-identical rebuild."
+          fi
+      - name: Reproduce the public candidate on an isolated runner if necessary
+        if: hashFiles('reviewed/app-release.aab') == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          git init -q source
+          cd source
+          git remote add origin https://github.com/bdredenbach/Nth-Desktop-3D.git
+          git fetch --no-tags --depth 1 origin "$DESKTOP_COMMIT"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$DESKTOP_COMMIT"
+          ./gradlew :app:bundleRelease
+          cp app/build/outputs/bundle/release/app-release.aab ../reviewed/
+      - name: Check approved bundle before handoff
+        run: echo "$REVIEWED  reviewed/app-release.aab" | sha256sum -c
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: reviewed-unsigned-input
+          path: reviewed/app-release.aab
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+  sign:
+    needs: input
+    if: github.repository == 'bdredenbach/Nth-Reader' && github.event.before == '675f1999b062c2fb0af17d0588378c6bebc11329' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: reviewed-unsigned-input
+          path: input
+      - name: Restrict signing to the exact prevalidated input
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f input/app-release.aab && test ! -L input/app-release.aab
+          echo "$REVIEWED  input/app-release.aab" | sha256sum -c
+          unzip -p input/app-release.aab base/root/META-INF/version-control-info.textproto | grep -F "$DESKTOP_COMMIT"
+          cat > "$RUNNER_TEMP/delivery.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEITCCAomgAwIBAgIUDF7ZURaqrjr8+ZS0E0+PGUgK8oUwDQYJKoZIhvcNAQEL
+          BQAwIDEeMBwGA1UEAwwVTnRoIG9uZS10aW1lIGRlbGl2ZXJ5MB4XDTI2MTIxMzE0
+          MzQ0N1oXDTI2MTIxODE0MzQ0N1owIDEeMBwGA1UEAwwVTnRoIG9uZS10aW1lIGRl
+          bGl2ZXJ5MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA6/7IZQMwYcaG
+          JeANwxR2UBSj1F9G5DeHUhgqzmB8uoM63Ysr64/22eiXwElznZVIJxwCPN6Rnnwz
+          Zhp76VSyYXWlUlM7ltqNl9725HaMaLcqjy7kb/XL0+Xg+2r8pCps3EZrTSyEV+f5
+          RaZvnxqxdVVsvQy8N1lt8mgvEZqBHRaUWAlLnZ/XiudUcUyZdxVbuRhgu4wEqhnG
+          WgluVUWSBZfEnf/drJ7FB/duroUdsHz+ZrZI4dcweZUTTcp6tjxHMDIFZZJGHQPz
+          b1tTVK4IEQ2zQimE+DXxf8FeZhhC1XwR2TDl+vfX3G9hfWNonaLuqg3F1Fua1HEF
+          /Vx/G7y25aGwIdri86qqdzg3vkrk1o+AqJ/9oi1tURrlodtN+hOfut3QFyAfmaNm
+          4gyObyKch68fpehQqf4IAvBJKvj37HM2DfPqwHHk94FHbMwqyiZ24XCulACGzCTQ
+          OVIcYAz9UBapdbMB4JgXsJfx0sQLJ/UOGo10UgNfDo/YRDnFkA73AgMBAAGjUzBR
+          MB0GA1UdDgQWBBT25StW2TZORBuCHniDmVbKSRmhVjAfBgNVHSMEGDAWgBT25StW
+          2TZORBuCHniDmVbKSRmhVjAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUA
+          A4IBgQBAmYMZhD/o+Qs0dKCQVcbjadYxsRpl2FqZuMyFb4apbB1v9ae2EDKaHAee
+          zfknE0byYtqOhJ/HNq1Urmm0I+CWvHJv0iabySRRuUR/s5YiMpejC41AZjxS0wWB
+          yVguXS75mvv7sxp3vxqzdh+ajXXpqztOaciPZkZ3dfXu8/k4FH8kCVSZyS3kV+Wg
+          HnlARzmZ838PLK0winGQmp5ZTKSI3MCDSPCddc0jOr2LkxPDc4ZZ751Ca3Mf377H
+          hDh6BQsLYoDU4VVxWWYgrrH6uujedVydd1LE1Nahj/CiMzW6ZX1mmA846QCb+dxk
+          W8QE9uNSOR11XuiDOy3smsK6aGw/1PxZdgrFWFQ6GBZ8ITDT519965ijjSQg2VvX
+          C5EuadxgwQFtwCzqWoVC//6IBQZvWuApZcg4I3xRuAJFNETNn+FT+as3/FqtgWs9
+          rZx7NIgp+2Bbunk+tbZ27bct6IcmY1kaoz7f5J57nXLegrINlMCxpGHLOqDR8o77
+          CCnZQ6k=
+          -----END CERTIFICATE-----
+          CERT
+      - name: Check pinned upload certificate, sign and seal for private delivery
+        shell: bash
+        env:
+          STORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ENTRY: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export PATH="$JAVA_HOME_17_X64/bin:$PATH"
+          cd "$RUNNER_TEMP"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          test -n "$STORE" && test -n "$STORE_PASS" && test -n "$ENTRY" && test -n "$KEY_PASS" || exit 1
+          echo "$REVIEWED  $GITHUB_WORKSPACE/input/app-release.aab" | sha256sum -c
+          printf '%s' "$STORE" | base64 --decode > "$tmp/upload.jks"
+          unset STORE
+          pin=75a8038d09e52575ed7865397e74b88225547e60f48f6ff9e7333a6877a610ba
+          keytool -exportcert -keystore "$tmp/upload.jks" -storepass:env STORE_PASS -alias "$ENTRY" -file "$tmp/public.der" >/dev/null 2>&1
+          echo "$pin  $tmp/public.der" | sha256sum -c
+          openssl x509 -in "$tmp/public.der" -inform DER -noout -checkend 86400
+          jarsigner -keystore "$tmp/upload.jks" -storepass:env STORE_PASS -keypass:env KEY_PASS -sigfile NTHPLAY -digestalg SHA-256 -sigalg SHA256withRSA -signedjar "$tmp/desktop.aab" "$GITHUB_WORKSPACE/input/app-release.aab" "$ENTRY" > "$tmp/sign.log" 2>&1
+          rm -f "$tmp/upload.jks"
+          unset STORE_PASS KEY_PASS ENTRY
+          jarsigner -verify "$tmp/desktop.aab" > "$tmp/check.log" 2>&1
+          grep -F 'jar verified.' "$tmp/check.log"
+          sha256sum "$tmp/desktop.aab"
+          openssl cms -encrypt -binary -aes-256-gcm -in "$tmp/desktop.aab" -outform DER -out "$RUNNER_TEMP/desktop.cms" "$RUNNER_TEMP/delivery.pem"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sealed-desktop-1.0.0
+          path: ${{ runner.temp }}/desktop.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
